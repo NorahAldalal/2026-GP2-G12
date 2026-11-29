@@ -58,11 +58,11 @@
 // ======================================================================
 
 // ---- WiFi (2.4 GHz router) ----
-const char* WIFI_SSID     = "E5785_71C2";
-const char* WIFI_PASSWORD = "bYATLin2DHg";
+const char* WIFI_SSID     = "";
+const char* WIFI_PASSWORD = "";
 
 // ---- server ----
-const char* SERVER_URL = "http://192.168.8.116/Siraj/api/update_lamp.php";
+const char* SERVER_URL = "http://192/Siraj/api/update_lamp.php";
 #define LAMP_ID 1
 
 // ---- fixed position of this node (there is no GPS). 0 = do not send ----
