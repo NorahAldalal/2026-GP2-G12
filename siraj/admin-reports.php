@@ -45,6 +45,11 @@ foreach ($counts->fetchAll() as $row) $countData[$row['Status']] = $row['cnt'];
   <title>Fault Reports — SIRAJ</title>
   <link rel="stylesheet" href="assets/css/global.css"/>
   <link rel="stylesheet" href="assets/css/dashboard.css"/>
+  <style>
+    /* Report details text in the modal (this page only) */
+    .rpt-modal-text{margin-top:16px;font-size:14px;line-height:1.8;white-space:pre-wrap;color:var(--text-main);}
+    body.light-mode .rpt-modal-text{color:#0D1B2E;}
+  </style>
 </head>
 <body class="dashboard-page">
 <?php include 'includes/nav.php'; ?>
@@ -114,7 +119,7 @@ foreach ($counts->fetchAll() as $row) $countData[$row['Status']] = $row['cnt'];
               <?php endif; ?>
             </td>
             <td data-label="Details" style="max-width:220px;">
-              <div style="font-size:13px;line-height:1.5;color:var(--primary);"><?= htmlspecialchars(mb_strimwidth($r['Details'], 0, 100, '…')) ?></div>
+              <div style="font-size:13px;line-height:1.5;"><?= htmlspecialchars(mb_strimwidth($r['Details'], 0, 100, '…')) ?></div>
               <?php if (mb_strlen($r['Details']) > 100): ?>
                 <button class="btn btn-outline btn-sm" style="margin-top:6px;font-size:11px;" onclick="showDetails(<?= htmlspecialchars(json_encode($r['Details'])) ?>)">Read more</button>
               <?php endif; ?>
@@ -145,7 +150,7 @@ foreach ($counts->fetchAll() as $row) $countData[$row['Status']] = $row['cnt'];
   <div class="modal-box" style="max-width:460px;">
     <button class="modal-close">✕</button>
     <div class="modal-title">Report Details</div>
-    <div style="margin-top:16px;font-size:14px;line-height:1.8;color:var(--primary);white-space:pre-wrap;" id="details-text"></div>
+    <div class="rpt-modal-text" id="details-text"></div>
   </div>
 </div>
 
