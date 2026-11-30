@@ -1,197 +1,135 @@
 <?php
-/* ======================================================================
-   Siraj  -  update_lamp.php            (ONE file does everything)
-   ----------------------------------------------------------------------
-   The ESP32 sends one reading every 5 seconds to this page.
-   This page does two things with it:
-
-     1) SHEET:    adds one row with ALL readings to  siraj_readings.csv
-                  (created next to this file, opens directly in Excel)
-     2) DATABASE: updates the `siraj` database exactly like before
-                    lamp        -> Lux_Value (road light), Status
-                    lampreading -> ambientLight, motionDetected
-                    area        -> Latitude, Longitude, AreaName
-
-   The sheet is written first, so the sheet keeps working even if the
-   database is stopped.
-
-   Setup:
-     - put this file in the Siraj/api/ folder
-     - check the database settings below (port 8889 if you use MAMP)
-     - the folder must allow writing, so the CSV file can be created
-     - to start a new sheet: close Excel, rename or delete the CSV file
-   ====================================================================== */
-
+// Siraj ESP32 form receiver. Normal requests keep the original CSV and MySQL routes.
 header('Content-Type: application/json; charset=utf-8');
-date_default_timezone_set('Asia/Riyadh');   // server_time in Riyadh time
+date_default_timezone_set('Asia/Riyadh');
 
-// ---- database settings ----
-$DB_HOST = "localhost";
-$DB_USER = "root";
-$DB_PASS = "root";
-$DB_NAME = "siraj";
-$DB_PORT = 3306;
-
-// ---- sheet file ----
-$CSV_FILE = __DIR__ . "/siraj_readings.csv";
-
-// sheet columns: name => type   (i = whole number, f = decimal, s = short text)
-$COLUMNS = [
-    "lamp_id"         => "i",   // lamp number
-    "seq"             => "i",   // reading number since the device started
-    "rtc_time"        => "s",   // device clock
-    "uptime_s"        => "i",   // seconds since the device started
-    "lux_ambient"     => "f",   // ambient light (lux)
-    "lux_road"        => "f",   // light on the road under the lamp (lux)
-    "sky_hz"          => "f",   // sky brightness sensor (Hz)
-    "human"           => "i",   // 1 = person detected
-    "vehicle"         => "i",   // 1 = vehicle detected
-    "motion"          => "i",   // 1 = person or vehicle
-    "human_state"     => "i",   // 0 none, 1 moving, 2 still, 3 both
-    "human_dist_cm"   => "i",   // distance to the person (cm)
-    "veh_count"       => "i",   // number of vehicles seen
-    "veh_dist_m"      => "i",   // distance to the vehicle (m), -1 = none
-    "veh_speed_kmh"   => "i",   // vehicle speed (km/h), -1 = none
-    "veh_approaching" => "i",   // 1 = vehicle coming toward the lamp
-    "lamp_pct"        => "i",   // lamp brightness (%)
-    "lamp_duty_pct"   => "f",   // real PWM duty (%)
-    "boost"           => "i",   // 1 = +10% boost active
-    "battery_v"       => "f",   // battery voltage (V)
-    "lamp_ma"         => "f",   // lamp current (mA)
-    "lamp_fault"      => "i",   // 1 = lamp fault
-    "temp_c"          => "f",   // temperature (C)
-    "status"          => "s",   // on / off
-];
-
-// ---- lamp id is required ----
-$lamp_id = isset($_POST['lamp_id']) ? (int)$_POST['lamp_id'] : 0;
-if ($lamp_id <= 0) {
-    http_response_code(400);
-    die(json_encode(["status" => "error", "msg" => "no lamp_id"]));
+function finish(array $result, int $code = 200): void {
+    http_response_code($code);
+    echo json_encode($result, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
 }
 
-$result = ["status" => "ok", "lamp_id" => $lamp_id, "sheet" => "", "database" => ""];
-
-/* ======================================================================
-   1) SHEET  -  one row with all readings
-   ====================================================================== */
-// server_time comes from the laptop clock, so it is correct even if the
-// device clock was never set
-$row = [date("Y-m-d H:i:s")];
-foreach ($COLUMNS as $name => $type) {
-    $v = $_POST[$name] ?? "";
-    if ($type === "i")     $v = ($v === "") ? "" : (string)(int)$v;
-    elseif ($type === "f") $v = ($v === "") ? "" : (string)(float)$v;
-    else                   $v = preg_replace('/[^A-Za-z0-9 :\-_.]/', '', substr((string)$v, 0, 32));
-    $row[] = $v;
-}
-
-$isNew = !file_exists($CSV_FILE) || filesize($CSV_FILE) === 0;
-$fp = @fopen($CSV_FILE, "a");
-if ($fp) {
-    flock($fp, LOCK_EX);
-    if ($isNew) {
-        fwrite($fp, "\xEF\xBB\xBF");   // lets Excel read the file as UTF-8
-        fputcsv($fp, array_merge(["server_time"], array_keys($COLUMNS)));
+function appendSirajRow(string $file, array $header, array $row, &$reference = null): bool {
+    $fp = @fopen($file, 'a+b');
+    if (!$fp) return false;
+    try {
+        $deadline = microtime(true) + 0.6;
+        while (!flock($fp, LOCK_EX | LOCK_NB, $busy)) {
+            if (!$busy || microtime(true) >= $deadline) return false;
+            usleep(10000);
+        }
+        $stat = fstat($fp);
+        if ($stat === false) return false;
+        if ($stat['size'] === 0) {
+            if (fwrite($fp, "\xEF\xBB\xBF") !== 3 ||
+                fputcsv($fp, $header, ',', '"', '') === false) return false;
+        }
+        if (fseek($fp, 0, SEEK_END) !== 0) return false;
+        $offset = ftell($fp);
+        if ($offset === false) return false;
+        $ok = fputcsv($fp, $row, ',', '"', '') !== false && fflush($fp);
+        if (!$ok || fseek($fp, $offset) !== 0) return false;
+        $line = fgets($fp);
+        if ($line === false) return false;
+        $reference = ['offset'=>$offset,'sha256'=>hash('sha256',$line)];
+        return true;
+    } finally {
+        fclose($fp);
     }
-    fputcsv($fp, $row);
-    flock($fp, LOCK_UN);
-    fclose($fp);
-    $result["sheet"] = "ok";
-} else {
-    // usually: the folder does not allow writing, or the file is open in Excel
-    $result["status"] = "error";
-    $result["sheet"]  = "cannot write siraj_readings.csv (folder permission, or file open in Excel)";
 }
 
-/* ======================================================================
-   2) DATABASE  -  same tables and fields as before
-   ====================================================================== */
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Allow: POST');
+    finish(['status'=>'error','msg'=>'Send a form POST'],405);
+}
+$lamp_id = filter_var($_POST['lamp_id'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]]);
+if (!$lamp_id) finish(['status'=>'error','msg'=>'no lamp_id'],400);
+
+if (isset($_GET['check_model'])) finish(['status'=>'error','msg'=>'Use live CSV integration'],400);
+if (!isset($_POST['seq']) || !ctype_digit((string)$_POST['seq'])) finish(['status'=>'error','msg'=>'missing sequence'],400);
+$columns = [
+    'lamp_id'=>'i','seq'=>'i','rtc_time'=>'s','uptime_s'=>'i','lux_ambient'=>'f',
+    'lux_road'=>'f','sky_hz'=>'f','human'=>'i','vehicle'=>'i','motion'=>'i',
+    'human_state'=>'i','human_dist_cm'=>'i','veh_count'=>'i','veh_dist_m'=>'i',
+    'veh_speed_kmh'=>'i','veh_approaching'=>'i','lamp_pct'=>'i','lamp_duty_pct'=>'f',
+    'boost'=>'i','battery_v'=>'f','lamp_ma'=>'f','lamp_fault'=>'i','temp_c'=>'f','status'=>'s'
+];
+$time = date('Y-m-d H:i:s');
+$row = [$time];
+foreach ($columns as $key=>$type) {
+    $value = $_POST[$key] ?? '';
+    if (!is_scalar($value) || $value === '') $value = '';
+    elseif ($type !== 's' && (!is_numeric($value) || !is_finite((float)$value) ||
+           ($type === 'i' && (float)(int)$value !== (float)$value))) $value = '';
+    elseif ($type === 'i') $value = (string)(int)$value;
+    elseif ($type === 'f') $value = (string)(float)$value;
+    else $value = preg_replace('/[^A-Za-z0-9 :\-_.]/','',substr((string)$value,0,32));
+    $row[] = $value;
+}
+$written = appendSirajRow(__DIR__.'/siraj_readings.csv',array_merge(['server_time'],array_keys($columns)),$row,$reference);
+$result = ['status'=>$written?'ok':'error','lamp_id'=>$lamp_id,
+           'sheet'=>$written?'ok':'cannot write siraj_readings.csv','database'=>''];
+
+if (!$written) finish($result + ['prediction_status'=>'csv_failed'],503);
+$result['seq'] = (int)$_POST['seq'];
+try {
+    require_once __DIR__.'/siraj_client.php';
+    $prediction = sirajPredict($reference + ['lamp_id'=>$lamp_id,'seq'=>$result['seq']]);
+    $command = ['prediction_status'=>'ok','pwm'=>$prediction['pwm'],'model_id'=>$prediction['model_id']];
+} catch (Throwable $e) {
+    error_log('Siraj CSV inference: '.$e->getMessage());
+    $command = ['prediction_status'=>'unavailable'];
+}
+function updateDatabase($lamp_id) {
+// Local MAMP defaults from the existing installation; optional environment overrides.
+if (!extension_loaded('mysqli')) return ['database'=>'mysqli unavailable'];
 mysqli_report(MYSQLI_REPORT_OFF);
-$conn = @new mysqli($DB_HOST, $DB_USER, $DB_PASS, $DB_NAME, $DB_PORT);
-if ($conn->connect_error) {
-    http_response_code(500);
-    $result["status"]   = "error";
-    $result["database"] = "connect failed: " . $conn->connect_error;
-    die(json_encode($result));
+$password = getenv('SIRAJ_DB_PASS');
+$conn = @new mysqli(getenv('SIRAJ_DB_HOST') ?: 'localhost', getenv('SIRAJ_DB_USER') ?: 'root',
+                   $password === false ? 'root' : $password, getenv('SIRAJ_DB_NAME') ?: 'siraj',
+                   (int)(getenv('SIRAJ_DB_PORT') ?: 3306));
+if ($conn->connect_errno) {
+    error_log('Siraj MySQL: '.$conn->connect_error);
+    return ['database'=>'connect failed'];
 }
-$conn->set_charset("utf8mb4");
-
-// inputs for the database
-$lux_old     = isset($_POST['lux'])         ? (float)$_POST['lux']         : 0.0;
-$lux_ambient = isset($_POST['lux_ambient']) ? (float)$_POST['lux_ambient'] : $lux_old;
-$lux_road    = isset($_POST['lux_road'])    ? (float)$_POST['lux_road']    : $lux_old;
-if ($lux_ambient < 0) $lux_ambient = 0;
-if ($lux_road    < 0) $lux_road    = 0;
-
+$conn->set_charset('utf8mb4');
+$old = (float)($_POST['lux'] ?? 0);
+$ambient = max(0.0,(float)($_POST['lux_ambient'] ?? $old));
+$road = max(0.0,(float)($_POST['lux_road'] ?? $old));
 $motion = !empty($_POST['motion']) ? 1 : 0;
-$status = (isset($_POST['status']) && strtolower(trim($_POST['status'])) === 'on') ? 'on' : 'off';
+$status = strtolower(trim((string)($_POST['status'] ?? ''))) === 'on' ? 'on' : 'off';
+$lat = (float)($_POST['lat'] ?? 0);
+$lng = (float)($_POST['lng'] ?? 0);
 
-$lat = isset($_POST['lat']) ? (float)$_POST['lat'] : 0.0;
-$lng = isset($_POST['lng']) ? (float)$_POST['lng'] : 0.0;
-
-// lamp row: road sensor = light the lamp puts on the ground
-$stmt = $conn->prepare("UPDATE `lamp` SET `Lux_Value` = ?, `Status` = ? WHERE `LampID` = ?");
+$stmt = $conn->prepare('UPDATE lamp SET Lux_Value = ?, Status = ? WHERE LampID = ?');
 if ($stmt) {
-    $stmt->bind_param("dsi", $lux_road, $status, $lamp_id);
+    $stmt->bind_param('dsi',$road,$status,$lamp_id);
     $stmt->execute();
     $stmt->close();
 }
-
-// reading row: ambient sensor + motion
-$stmt = $conn->prepare(
-    "INSERT INTO `lampreading` (`LampID`, `ambientLight`, `motionDetected`) VALUES (?, ?, ?)"
-);
-if (!$stmt || !$stmt->bind_param("idi", $lamp_id, $lux_ambient, $motion) || !$stmt->execute()) {
-    http_response_code(400);
-    $result["status"]   = "error";
-    $result["database"] = "insert failed: " . ($stmt ? $stmt->error : $conn->error);
+$stmt = $conn->prepare('INSERT INTO lampreading (LampID, ambientLight, motionDetected) VALUES (?, ?, ?)');
+if (!$stmt || !$stmt->bind_param('idi',$lamp_id,$ambient,$motion) || !$stmt->execute()) {
+    error_log('Siraj MySQL insert: '.$conn->error);
     $conn->close();
-    die(json_encode($result));
+    return ['database'=>'insert failed'];
 }
 $stmt->close();
-$result["database"] = "ok";
+$result = ['database'=>'ok'];
 
-// area position + name: only looked up when the position changes
-// (the device sends every 5 s; the map service must not be called every time)
-if ($lat != 0 && $lng != 0) {
-    $same = false;
-    $q = $conn->query("SELECT `Latitude`, `Longitude` FROM `area` WHERE `AreaID` = 1");
-    if ($q && ($a = $q->fetch_assoc())) {
-        $same = abs((float)$a['Latitude'] - $lat) < 0.00001 && abs((float)$a['Longitude'] - $lng) < 0.00001;
-    }
-
-    if (!$same) {
-        $url  = "https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lng&format=json&accept-language=ar";
-        $opts = ['http' => ['header' => "User-Agent: Siraj/1.0\r\n", 'timeout' => 3]];
-        $response = @file_get_contents($url, false, stream_context_create($opts));
-
-        $areaName = "Unknown";
-        if ($response) {
-            $data = json_decode($response, true);
-            $areaName = $data['address']['suburb']
-                     ?? $data['address']['neighbourhood']
-                     ?? $data['address']['city_district']
-                     ?? $data['address']['city']
-                     ?? "Unknown";
-        }
-
-        $stmt = $conn->prepare(
-            "UPDATE `area` SET `Latitude` = ?, `Longitude` = ?, `AreaName` = ? WHERE `AreaID` = 1"
-        );
-        if ($stmt) {
-            $stmt->bind_param("dds", $lat, $lng, $areaName);
-            $stmt->execute();
-            $stmt->close();
-        }
-    }
-}
+// Area metadata is maintained separately; no external HTTP call on the control path.
 
 $conn->close();
-
-$result["lux_ambient"] = $lux_ambient;
-$result["lux_road"]    = $lux_road;
-$result["motion"]      = $motion;
-$result["lamp_status"] = $status;
-echo json_encode($result);
-?>
+$result += ['lux_ambient'=>$ambient,'lux_road'=>$road,'motion'=>$motion,'lamp_status'=>$status];
+return $result;
+}
+try { $result = array_merge($result,updateDatabase($lamp_id)); }
+catch (Throwable $e) { $result['database']='failed'; error_log($e->getMessage()); }
+$result += $command;
+if (isset($_POST['seq'])) $result['seq'] = (int)$_POST['seq'];
+if ($command['prediction_status'] === 'ok') {
+    $logged = appendSirajRow(__DIR__.'/siraj_commands.csv',
+        ['server_time','lamp_id','seq','reported_lamp_pct','requested_pwm','model_id'],
+        [$time,$lamp_id,$result['seq'] ?? '',$_POST['lamp_pct'],$command['pwm'],$command['model_id']]);
+    $result['command_log'] = $logged ? 'ok' : 'write_failed';
+}
+finish($result);
