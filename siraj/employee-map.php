@@ -28,6 +28,7 @@ if (isset($_GET['siraj_map_data'])) {
     echo json_encode(['lamps'=>$mapData], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
+$areasJson = json_encode(sirajHeatAreas(db(), [$area]), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
 $lampsJson = json_encode($mapData, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE);
 
 ?>
@@ -98,6 +99,7 @@ body.light-mode .data-badge.no-data{background:rgba(13,27,46,.05);border-color:r
       <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-muted);cursor:pointer;"><input type="checkbox" id="show-off" checked style="accent-color:var(--danger);"> Off</label>
       <label style="display:block;font-size:13px;margin-top:8px"><input type="checkbox" id="show-fault" checked> Fault</label>
       <label style="display:block;font-size:13px;margin-top:8px"><input type="checkbox" id="show-unknown" checked> Unknown / stale</label>
+      <label style="display:block;font-size:13px;margin-top:8px"><input type="checkbox" id="show-heat" checked> Light pollution heatmap</label>
       <button type="button" class="btn btn-outline btn-sm" id="siraj-map-refresh" style="margin-top:12px">Refresh</button>
       <p id="siraj-map-notice" role="status" style="font-size:12px">Lamp 1: cloud readings. Other lamps: stored database values.</p>
 
@@ -115,6 +117,12 @@ body.light-mode .data-badge.no-data{background:rgba(13,27,46,.05);border-color:r
       <div class="legend-item"><div class="legend-dot" style="background:var(--danger)"></div>Off</div>
       <div class="legend-item"><div class="legend-dot" style="background:#F0B429"></div>Fault</div>
       <div class="legend-item"><div class="legend-dot" style="background:#9299A5"></div>Unknown</div>
+      <div class="heat-legend">
+        <div class="heat-legend-title">Light pollution (weekly avg lux)</div>
+        <div class="legend-item"><div class="heat-swatch" style="background:#2ECC8A"></div>Low ≤ 6</div>
+        <div class="legend-item"><div class="heat-swatch" style="background:#F0B429"></div>Medium 6–20</div>
+        <div class="legend-item"><div class="heat-swatch" style="background:#E05C5C"></div>High &gt; 20</div>
+      </div>
     </div>
   </div>
 </div>
@@ -123,10 +131,11 @@ body.light-mode .data-badge.no-data{background:rgba(13,27,46,.05);border-color:r
 
 <?php include 'includes/footer.php'; ?>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="assets/js/main.js"></script>
 <script src="siraj_map_live.js"></script>
 <script>
-const LAMPS=<?= $lampsJson ?>, AID=<?= $areaId ?>;
+const LAMPS=<?= $lampsJson ?>, AREAS=<?= $areasJson ?>, AID=<?= $areaId ?>;
 const map=L.map('map',{center:[<?= $area['Latitude'] ?>,<?= $area['Longitude'] ?>],zoom:15});
 L.tileLayer(
   'https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=cb1_4gl1_1_2adfd4a971d6865cf9f70714',
@@ -136,7 +145,7 @@ L.tileLayer(
     maxZoom: 20
   }
 ).addTo(map);
-startSirajLiveMap(map, LAMPS);
+startSirajLiveMap(map, LAMPS, AREAS);
 </script>
 </body>
 </html>
